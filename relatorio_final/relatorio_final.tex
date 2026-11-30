@@ -82,32 +82,51 @@ A unidade \cod{Controle} produz sinais de habilitação e seleção segundo o es
 \centering
 \resizebox{\textwidth}{!}{%
 \begin{tikzpicture}[>=Latex, every node/.style={font=\small},
-  bloco/.style={draw,rectangle,align=center,minimum height=0.8cm,minimum width=1.8cm},
-  seta/.style={->,line width=0.6pt}]
-\node[bloco] (pc) at (0,2.6) {PC};
-\node[bloco] (mem) at (2.7,2.6) {Memoria\\instruções/dados};
-\node[bloco] (ir) at (5.4,2.6) {U\_IR};
-\node[bloco] (regs) at (8.1,2.6) {XREGS};
-\node[bloco] (ab) at (10.8,2.6) {reg\_A / reg\_B};
-\node[bloco] (imm) at (5.4,0.4) {genImm32};
-\node[bloco] (mux) at (8.1,0.4) {seleção\\ALUSrcA/B};
-\node[bloco] (alu) at (10.8,0.4) {ulaRV};
-\node[bloco] (out) at (13.3,0.4) {alu\_out};
-\node[bloco] (ctrl) at (2.1,-1.5) {Controle +\\ControleULA};
-\draw[seta] (pc)--(mem);
-\draw[seta] (mem)--(ir);
-\draw[seta] (ir)--(regs);
-\draw[seta] (regs)--(ab);
-\draw[seta] (ir)--(imm);
-\draw[seta] (imm)--(mux);
-\draw[seta] (ab.south) |- (mux.east);
-\draw[seta] (mux)--(alu);
-\draw[seta] (alu)--(out);
-\draw[seta] (out.north) |- (regs.north);
-\draw[seta,dashed] (ctrl)--(mux);
-\draw[seta,dashed] (ctrl.north) |- (pc.south);
+  bloco/.style={draw,rectangle,align=center,minimum height=0.8cm,minimum width=1.6cm},
+  dado/.style={->,line width=0.6pt},
+  controle/.style={->,dashed,line width=0.55pt}]
+\node[bloco] (pc) at (0,5.3) {PC};
+\node[bloco] (iord) at (2.3,5.3) {IorD};
+\node[bloco] (mem) at (4.8,5.3) {Memoria};
+\node[bloco] (ir) at (7.3,5.3) {U\_IR};
+\node[bloco] (regs) at (9.8,5.3) {XREGS};
+\node[bloco] (ab) at (12.5,5.3) {reg\_A / reg\_B};
+
+\node[bloco] (imm) at (7.3,2.7) {genImm32};
+\node[bloco,minimum width=4.8cm,minimum height=1.2cm] (mux) at (12.5,2.7)
+  {ALUSrcA / ALUSrcB\\[-1pt]{\footnotesize A: PC, reg\_A, 0, pc\_instr}\\[-1pt]{\footnotesize B: reg\_B, 4, imm32}};
+\node[bloco] (alu) at (16.8,2.7) {ulaRV};
+\node[bloco] (out) at (19.5,2.7) {alu\_out};
+\node[font=\scriptsize] at (18.15,3.55) {resultado\_ula};
+
+\node[bloco] (wb) at (9.8,7.4) {RegDataSel};
+\node[font=\scriptsize] (fonteswb) at (5.3,7.4) {alu\_out, dado\_mdr, pc\_back};
+\node[bloco] (pcsrc) at (0,2.7) {PCSource};
+\node[font=\scriptsize] (fontespc) at (3.3,2.7) {resultado\_ula, alu\_out};
+\node[font=\scriptsize] (enderecodados) at (2.3,4.1) {alu\_out};
+\node[bloco] (ctrl) at (16.8,0) {Controle +\\ControleULA};
+
+\draw[dado] (pc.east)--(iord.west);
+\draw[dado] (iord.east)--(mem.west);
+\draw[dado] (mem.east)--(ir.west);
+\draw[dado] (ir.east)--(regs.west);
+\draw[dado] (regs.east)--(ab.west);
+\draw[dado] (ir.south)--(imm.north);
+\draw[dado] (imm.east)--(mux.west);
+\draw[dado] (ab.south)--(mux.north);
+\draw[dado] (mux.east)--(alu.west);
+\draw[dado] (alu.east)--(out.west);
+
+\draw[dado] (fonteswb.east)--(wb.west);
+\draw[dado] (wb.south)--(regs.north);
+\draw[dado] (enderecodados.north)--(iord.south);
+\draw[dado] (fontespc.west)--(pcsrc.east);
+\draw[dado] (pcsrc.north)--(pc.south);
+
+\draw[controle] (ctrl.west)--(12.5,0)--(mux.south);
+\draw[controle] (ctrl.north)--(alu.south);
 \end{tikzpicture}}
-\caption{Caminhos principais da parte operativa e de controle da revisão \cod{31be360}. Setas tracejadas representam seleção e habilitação, não um barramento de dados.}
+\caption{Caminhos principais da parte operativa e de controle da revisão \cod{31be360}. Nomes de sinais repetidos indicam a mesma conexão; setas tracejadas representam seleção e habilitação.}
 \label{fig:arquitetura}
 \end{figure}
 
