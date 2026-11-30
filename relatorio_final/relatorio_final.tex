@@ -1,0 +1,387 @@
+\documentclass[12pt,a4paper]{article}
+\usepackage[brazilian]{babel}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[a4paper,top=3cm,left=3cm,bottom=2cm,right=2cm]{geometry}
+\usepackage{setspace}
+\usepackage{indentfirst}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{caption}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage[hidelinks]{hyperref}
+
+\setstretch{1.5}
+\setlength{\parindent}{1.25cm}
+\setlength{\parskip}{0pt}
+\raggedbottom
+\captionsetup{font=small,labelfont=bf}
+\lstset{language=VHDL,basicstyle=\ttfamily\footnotesize,
+  numbers=left,numberstyle=\tiny,frame=single,breaklines=true,
+  columns=fullflexible,showstringspaces=false,aboveskip=8pt,belowskip=8pt}
+\newcommand{\cod}[1]{\texttt{\detokenize{#1}}}
+
+\begin{document}
+\begin{titlepage}
+\centering
+\vspace*{0.9cm}
+\includegraphics[width=0.52\textwidth]{figuras/logo_unb_cortado.pdf}
+\vspace{1.25cm}
+
+{\large UNIVERSIDADE DE BRASÍLIA --- UnB\par}
+\vspace{0.35cm}
+{\large Organização e Arquitetura de Computadores\par}
+\vspace{0.35cm}
+{\large Grupo 14\par}
+
+\vfill
+{\Large\bfseries IMPLEMENTAÇÃO DE UM PROCESSADOR RISC-V MULTICICLO\par}
+\vfill
+
+{\large Luidgi Varela Carneiro --- 231011669\par}
+{\large Pedro Lucas Alves Cesário --- 252013093\par}
+{\large Isabela Soares Furlan --- 231013636\par}
+
+\vfill
+{\large Brasília --- DF\par}
+{\large 2026\par}
+\end{titlepage}
+
+\pagenumbering{roman}
+\setcounter{page}{1}
+\tableofcontents
+\clearpage
+\pagenumbering{arabic}
+
+\section{Introdução}
+
+Este trabalho reúne a parte operativa e a parte de controle de um processador RISC-V multiciclo descrito em VHDL. A arquitetura implementa um subconjunto de instruções inteiras de 32 bits. Em RISC-V, as instruções definem operações sobre registradores, acessos à memória e alterações no fluxo de execução; a especificação RV32I fornece os formatos e a semântica usados como referência \cite{riscv}. O escopo efetivo deste projeto é o conjunto pedido na disciplina, e não uma implementação completa de RV32I.
+
+No processador multiciclo, uma instrução passa por etapas como busca, decodificação, execução e, quando necessário, acesso à memória e escrita do resultado. A mesma ULA atende a cálculos de endereço, operações aritméticas, operações lógicas e comparações em ciclos diferentes. Uma máquina de estados ativa os sinais adequados em cada etapa. Os testes usam assembly e GHDL; RARS montou os programas Imm e Shift. A Seção~\ref{sec:testes} apresenta resultados e limites. O enunciado também exige uma simulação no ModelSim ou no EDA Playground \cite{enunciado}.
+
+Além das instruções básicas, o Grupo 14 recebeu três conjuntos: operações lógicas com imediato (Imm), deslocamentos em registradores (Shift) e desvios por comparação com e sem sinal (Branch). O código completo está no repositório \url{https://github.com/PedroLucas1654/RISCV-multiciclo}. Esta análise usa a revisão integrada \cod{31be360} da \cod{main} remota, consultada em 30 de novembro de 2026.
+
+\section{Descrição do trabalho}
+
+\subsection{Organização da arquitetura multiciclo}
+
+O módulo \cod{Processador}, em \cod{RiscVMulticiclo.vhd}, interliga os demais componentes. O \cod{PC} mantém um endereço de 32 bits. O sinal \cod{IorD} escolhe entre esse endereço e \cod{alu_out} para acessar a memória \cod{Memoria}, que reúne instruções e dados em 4096 palavras de 32 bits. A memória original inicia zerada; durante os testes, arquiteturas alternativas da mesma entidade carregam os programas em hexadecimal. O índice de palavra vem dos bits 13 a 2 do endereço de byte, de modo que o espaço modelado vai de \cod{0x0000} a \cod{0x3FFF}. Esse alcance inclui a área de dados indicada pelo enunciado, iniciada em \cod{0x2000}.
+
+A instrução lida fica no registrador de instruções \cod{U_IR}. Seus campos endereçam \cod{XREGS}, banco de 32 registradores que impede escrita em \cod{x0}. Os valores de origem são guardados em \cod{reg_A} e \cod{reg_B}; \cod{genImm32} forma o imediato de 32 bits. Os multiplexadores \cod{ALUSrcA} e \cod{ALUSrcB} escolhem os operandos da ULA \cod{ulaRV}. O resultado pode ser guardado em \cod{alu_out}, usado depois como dado de escrita no banco, endereço de memória ou destino de desvio. \cod{dado_mdr} retém um dado lido da memória. \cod{pc_instr} conserva o endereço da instrução atual, enquanto \cod{pc_back} conserva \(PC+4\) para saltos.
+
+A unidade \cod{Controle} produz sinais de habilitação e seleção segundo o estado e o opcode. \cod{ControleULA} transforma \cod{ALUOp}, \cod{funct3} e, nas operações do tipo R, \cod{funct7} no código interno da ULA. A Figura~\ref{fig:arquitetura} mostra apenas os caminhos principais presentes no VHDL; as seleções e habilitações são detalhadas nas subseções seguintes.
+
+\begin{figure}[htbp]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[>=Latex, every node/.style={font=\small},
+  bloco/.style={draw,rectangle,align=center,minimum height=0.8cm,minimum width=1.8cm},
+  seta/.style={->,line width=0.6pt}]
+\node[bloco] (pc) at (0,2.6) {PC};
+\node[bloco] (mem) at (2.7,2.6) {Memoria\\instruções/dados};
+\node[bloco] (ir) at (5.4,2.6) {U\_IR};
+\node[bloco] (regs) at (8.1,2.6) {XREGS};
+\node[bloco] (ab) at (10.8,2.6) {reg\_A / reg\_B};
+\node[bloco] (imm) at (5.4,0.4) {genImm32};
+\node[bloco] (mux) at (8.1,0.4) {seleção\\ALUSrcA/B};
+\node[bloco] (alu) at (10.8,0.4) {ulaRV};
+\node[bloco] (out) at (13.3,0.4) {alu\_out};
+\node[bloco] (ctrl) at (2.1,-1.5) {Controle +\\ControleULA};
+\draw[seta] (pc)--(mem);
+\draw[seta] (mem)--(ir);
+\draw[seta] (ir)--(regs);
+\draw[seta] (regs)--(ab);
+\draw[seta] (ir)--(imm);
+\draw[seta] (imm)--(mux);
+\draw[seta] (ab.south) |- (mux.east);
+\draw[seta] (mux)--(alu);
+\draw[seta] (alu)--(out);
+\draw[seta] (out.north) |- (regs.north);
+\draw[seta,dashed] (ctrl)--(mux);
+\draw[seta,dashed] (ctrl.north) |- (pc.south);
+\end{tikzpicture}}
+\caption{Caminhos principais da parte operativa e de controle da revisão \cod{31be360}. Setas tracejadas representam seleção e habilitação, não um barramento de dados.}
+\label{fig:arquitetura}
+\end{figure}
+
+\subsection{Parte operativa}
+
+No \cod{FETCH}, a memória usa o PC para fornecer a instrução e a ULA calcula \(PC+4\). No \cod{DECODE}, as saídas de \cod{XREGS} são capturadas em \cod{reg_A} e \cod{reg_B}. Para uma operação com imediato, \cod{ALUSrcA = 01} escolhe \cod{reg_A} e \cod{ALUSrcB = 10} escolhe o valor de \cod{genImm32}. Nas instruções do tipo R, a segunda entrada da ULA é \cod{reg_B} (\cod{ALUSrcB = 00}). O valor produzido é retido em \cod{alu_out} antes da escrita final no banco.
+
+Em \cod{LW} e \cod{SW}, a ULA soma \cod{rs1} ao deslocamento para obter o endereço, e \cod{IorD = 1} faz a memória usar \cod{alu_out}. O dado de \cod{LW} passa por \cod{dado_mdr}; \cod{SW} recebe o valor capturado em \cod{reg_B}. O multiplexador \cod{RegDataSel} escolhe entre \cod{alu_out}, \cod{dado_mdr} e \cod{pc_back} para escrever em \cod{rd}. Para atualizar o PC, \cod{PCSource} seleciona o resultado atual da ULA, o endereço guardado em \cod{alu_out} ou, em \cod{JALR}, esse endereço com o bit menos significativo zerado.
+
+\subsection{Parte de controle}
+
+A máquina de estados de \cod{Controle.vhd} começa em \cod{FETCH} e passa por \cod{DECODE}. O opcode define o próximo estado. As instruções do tipo R usam \cod{R_EXEC} e \cod{R_WB}; ADDI e as operações lógicas com imediato usam \cod{ADDI_EXEC} e \cod{ADDI_WB}. O acesso à memória passa por \cod{MEM_ADDR}, seguido de \cod{MEM_READ_STATE} e \cod{MEM_WB} para \cod{LW}, ou de \cod{MEM_WRITE_STATE} para \cod{SW}. Os desvios usam \cod{BRANCH_STATE}. Os saltos e as instruções U têm estados específicos de execução ou escrita.
+
+\begin{table}[htbp]
+\centering\small\singlespacing
+\begin{tabularx}{\textwidth}{@{}p{3.1cm}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Sinal & Função no código \\
+\midrule
+\cod{ALUOp} & Seleciona soma (\cod{00}), comparação de branch (\cod{01}), operação tipo R (\cod{10}) ou operação com imediato (\cod{11}). \\
+\cod{ALUSrcA} & Escolhe PC (\cod{00}), \cod{reg_A} (\cod{01}), zero (\cod{10}) ou \cod{pc_instr} (\cod{11}). \\
+\cod{ALUSrcB} & Escolhe \cod{reg_B} (\cod{00}), constante 4 (\cod{01}) ou imediato (\cod{10}/\cod{11}). \\
+\cod{RegWrite} & Habilita escrita em \cod{XREGS}; o próprio banco bloqueia \cod{x0}. \\
+\cod{PCWrite} & Atualiza o PC diretamente. \\
+\cod{PCWriteCond} & Atualiza o PC quando \cod{cond_ula = 1}. \\
+\cod{MemRead} & Habilita a leitura assíncrona da memória. \\
+\cod{MemWrite} & Habilita a escrita síncrona da memória. \\
+\cod{IRWrite} & Captura a instrução no registrador de instruções. \\
+\cod{ALUOutWrite} & Captura o resultado da ULA em \cod{alu_out}. \\
+\cod{IorD} & Seleciona o endereço aplicado à memória. \\
+\cod{RegDataSel} & Seleciona a origem do dado escrito no banco. \\
+\bottomrule
+\end{tabularx}
+\caption{Principais sinais da unidade de controle da revisão integrada.}
+\label{tab:sinais}
+\end{table}
+
+\subsection{Instruções básicas identificadas}
+
+O código da revisão integrada contém caminhos para as 15 instruções básicas do enunciado \cite{enunciado}. A Tabela~\ref{tab:basicas} registra o comportamento previsto pelo VHDL. Sua presença no código não equivale a afirmar que cada uma recebeu um teste individual de ponta a ponta; a cobertura observada é descrita na Seção~\ref{sec:testes}.
+
+\clearpage
+\begin{longtable}{@{}p{2.6cm}p{1.65cm}p{2.25cm}p{8.15cm}@{}}
+\caption{Instruções básicas com caminho de execução no código.}\label{tab:basicas}\\
+\toprule Categoria & Instrução & Formato & Operação \\
+\midrule\endfirsthead
+\toprule Categoria & Instrução & Formato & Operação \\
+\midrule\endhead
+Aritmética & ADD & R & \(rd \leftarrow rs1 + rs2\) \\
+Aritmética & ADDI & I & \(rd \leftarrow rs1 + imm\) \\
+Aritmética & SUB & R & \(rd \leftarrow rs1 - rs2\) \\
+Lógica & AND & R & AND bit a bit de \cod{rs1} e \cod{rs2} \\
+Lógica & OR & R & OR bit a bit de \cod{rs1} e \cod{rs2} \\
+Lógica & XOR & R & XOR bit a bit de \cod{rs1} e \cod{rs2} \\
+Comparação & SLT & R & Escreve 1 se \(rs1 < rs2\) com sinal; caso contrário, 0 \\
+Memória & LW & I & Lê uma palavra no endereço \(rs1+imm\) \\
+Memória & SW & S & Escreve uma palavra no endereço \(rs1+imm\) \\
+Desvio & BEQ & B & Desvia se \(rs1=rs2\) \\
+Desvio & BNE & B & Desvia se \(rs1\ne rs2\) \\
+Salto & JAL & J & Atualiza o PC e grava \(PC+4\) em \cod{rd} \\
+Salto & JALR & I & Salta para \(rs1+imm\) com bit 0 zerado; grava \(PC+4\) \\
+Imediato U & AUIPC & U & Soma o imediato U ao PC da instrução \\
+Imediato U & LUI & U & Escreve o imediato U em \cod{rd} \\
+\bottomrule
+\end{longtable}
+
+O decodificador do tipo R também contém \cod{SLTU}, além do mínimo pedido. Já os comentários de \cod{genImm32} citam SLLI, SRLI e SRAI, mas \cod{ControleULA} não escolhe deslocamentos para esses \cod{funct3} quando \cod{ALUOp = 11}; portanto, não os tratamos como instruções completas do projeto.
+
+\subsection{Instruções adicionais do Grupo 14}
+
+\begin{table}[htbp]
+\centering\small\singlespacing
+\begin{tabularx}{\textwidth}{@{}p{5.1cm}p{2cm}p{1.4cm}X@{}}
+\toprule Integrante & Matrícula & Grupo & Instruções atribuídas \\
+\midrule
+Luidgi Varela Carneiro & 231011669 & Imm & ORI, ANDI, XORI \\
+Pedro Lucas Alves Cesário & 252013093 & Shift & SLL, SRL, SRA \\
+Isabela Soares Furlan & 231013636 & Branch & BGE, BGEU, BLT, BLTU \\
+\bottomrule
+\end{tabularx}
+\caption{Divisão das instruções adicionais, conforme a identificação fornecida pelo grupo.}
+\end{table}
+
+\subsubsection{Grupo Imm: ORI, ANDI e XORI}
+
+ORI, ANDI e XORI são instruções do formato I. O campo \cod{instrucao(31 downto 20)} contém um imediato de 12 bits, que \cod{genImm32} estende com sinal para 32 bits. A ULA combina esse valor com \cod{rs1} por OR, AND ou XOR; o resultado é escrito em \cod{rd}. As codificações verificadas no código e na especificação são:
+
+\begin{table}[htbp]
+\centering\small\singlespacing
+\begin{tabular}{@{}lccp{6.7cm}@{}}
+\toprule Instrução & Opcode & \cod{funct3} & Resultado \\
+\midrule
+ORI & \cod{0010011} & \cod{110} & \(rd \leftarrow rs1\ \mathrm{OR}\ imm32\) \\
+ANDI & \cod{0010011} & \cod{111} & \(rd \leftarrow rs1\ \mathrm{AND}\ imm32\) \\
+XORI & \cod{0010011} & \cod{100} & \(rd \leftarrow rs1\ \mathrm{XOR}\ imm32\) \\
+\bottomrule
+\end{tabular}
+\caption{Codificação das instruções do grupo Imm.}
+\end{table}
+
+O commit \cod{799eeef} de Luidgi manteve o caminho do opcode \cod{0010011} nos estados \cod{ADDI_EXEC} e \cod{ADDI_WB}. Em \cod{ADDI_EXEC}, \cod{ALUSrcA = 01}, \cod{ALUSrcB = 10} e \cod{ALUOp = 11}; assim, a ULA recebe \cod{reg_A} e o imediato. Em \cod{ControleULA.vhd}, \cod{ALUOp = 11} usa somente \cod{funct3}: \cod{000} escolhe soma (ADDI), \cod{100} XOR, \cod{110} OR e \cod{111} AND. Esse caminho não consulta \cod{funct7}. Isso é necessário porque os bits superiores de um imediato, como o de ADDI com 1024, poderiam ser confundidos com o padrão de SUB do tipo R. A solução individual permanece igual na revisão integrada: Isabela modificou apenas o ramo \cod{ALUOp = 01} de \cod{ControleULA.vhd}.
+
+\begin{lstlisting}[caption={Trecho real de \cod{ControleULA.vhd}: seleção das operações com imediato.}]
+when "11" =>
+    case funct3 is
+        when "000" => opcode <= "0000"; -- ADDI
+        when "100" => opcode <= "0100"; -- XORI
+        when "110" => opcode <= "0011"; -- ORI
+        when "111" => opcode <= "0010"; -- ANDI
+        when others => opcode <= "0000";
+    end case;
+\end{lstlisting}
+
+Não foi preciso alterar \cod{Ula.vhd}: as operações AND, OR e XOR já tinham os códigos internos \cod{0010}, \cod{0011} e \cod{0100}. Também não foi preciso alterar \cod{geradorImediato.vhd}, que já reconhecia o opcode e estendia o imediato dessas instruções.
+
+\subsubsection{Grupo Shift: SLL, SRL e SRA}
+
+SLL desloca \cod{rs1} à esquerda e preenche com zeros. SRL desloca à direita e também introduz zeros, mesmo quando o bit mais significativo é 1. SRA desloca à direita interpretando \cod{rs1} como número com sinal e replica o bit de sinal. Nas três instruções, a quantidade deslocada vem dos cinco bits inferiores de \cod{rs2}, como define RV32 \cite{riscv}. Assim, uma quantidade 32 tem os cinco bits inferiores iguais a zero.
+
+O código da base inicial de Pedro, no commit \cod{3b260d0}, já contém essas operações. \cod{Controle.vhd} encaminha o opcode R (\cod{0110011}) a \cod{R_EXEC}, que seleciona \cod{reg_A} e \cod{reg_B} e usa \cod{ALUOp = 10}; \cod{R_WB} grava o resultado. Em \cod{ControleULA.vhd}, \cod{funct3 = 001} seleciona SLL. Para \cod{funct3 = 101}, \cod{funct7 = 0100000} seleciona SRA; os demais valores caem em SRL. Em \cod{Ula.vhd}, \cod{deslocamento} é calculado a partir de \cod{B(4 downto 0)}. A operação SRA usa \cod{signed(A)}; SRL e SLL usam \cod{unsigned(A)}. O histórico disponível não mostra um commit posterior específico de Shift, nem um programa de teste Shift fornecido no repositório. Não atribuímos dificuldades de desenvolvimento não documentadas ao integrante.
+
+\subsubsection{Grupo Branch: BGE, BGEU, BLT e BLTU}
+
+Essas instruções têm formato B. BLT e BGE comparam \cod{rs1} e \cod{rs2} com sinal; BLTU e BGEU fazem a comparação sem sinal. BLT/BLTU desviam se o primeiro valor for menor, e BGE/BGEU se for maior ou igual. Por exemplo, \cod{0xFFFFFFFF} representa \(-1\) com sinal, mas é o maior valor sem sinal de 32 bits. A tabela resume a decodificação presente no commit \cod{31be360} de Isabela:
+
+\begin{table}[htbp]
+\centering\small\singlespacing
+\begin{tabular}{@{}lccp{6.6cm}@{}}
+\toprule Instrução & Opcode & \cod{funct3} & Condição de desvio \\
+\midrule
+BLT & \cod{1100011} & \cod{100} & \(rs1<rs2\), com sinal \\
+BGE & \cod{1100011} & \cod{101} & \(rs1\geq rs2\), com sinal \\
+BLTU & \cod{1100011} & \cod{110} & \(rs1<rs2\), sem sinal \\
+BGEU & \cod{1100011} & \cod{111} & \(rs1\geq rs2\), sem sinal \\
+\bottomrule
+\end{tabular}
+\caption{Desvios adicionais do grupo Branch.}
+\end{table}
+
+O gerador \cod{genImm32} reorganiza os bits do deslocamento B, acrescenta o bit 0 e estende o sinal. Em \cod{DECODE}, a ULA soma esse deslocamento a \cod{pc_instr}, e o endereço de destino fica em \cod{alu_out}. Em \cod{BRANCH_STATE}, \cod{ALUSrcA = 01}, \cod{ALUSrcB = 00} e \cod{ALUOp = 01} fazem a ULA comparar os dois registradores. \cod{PCWriteCond = 1} só permite atualizar o PC com \cod{alu_out} quando \cod{cond_ula = 1}; caso contrário, permanece o \(PC+4\) calculado no \cod{FETCH}. O commit de Isabela ampliou em \cod{ControleULA.vhd} a seleção das operações internas SLT, SGE, SLTU e SGEU no ramo de branch, reaproveitando comparações que já existiam em \cod{Ula.vhd}. O programa \cod{tests/teste_branch.asm} e sua memória de teste foram adicionados no mesmo commit.
+
+\subsection{Ciclos de execução}
+
+A Tabela a seguir registra as transições de \cod{Controle.vhd}. Cada estado ocupa um ciclo de clock. Em \cod{FETCH}, todas as classes buscam a instrução; em \cod{DECODE}, leem operandos e escolhem o caminho seguinte.
+
+\begin{table}[htbp]
+\centering\small\singlespacing
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.8cm}>{\raggedright\arraybackslash}Xc@{}}
+\toprule Classe & Sequência de estados após o reset & Ciclos \\
+\midrule
+Tipo R (SLL) & \cod{FETCH} $\to$ \cod{DECODE} $\to$ \cod{R_EXEC} $\to$ \cod{R_WB} & 4 \\
+Tipo I lógico (ORI) & \cod{FETCH} $\to$ \cod{DECODE} $\to$ \cod{ADDI_EXEC} $\to$ \cod{ADDI_WB} & 4 \\
+LW & \cod{FETCH} $\to$ \cod{DECODE} $\to$ \cod{MEM_ADDR} $\to$ \cod{MEM_READ_STATE} $\to$ \cod{MEM_WB} & 5 \\
+SW & \cod{FETCH} $\to$ \cod{DECODE} $\to$ \cod{MEM_ADDR} $\to$ \cod{MEM_WRITE_STATE} & 4 \\
+Branch (BLT) & \cod{FETCH} $\to$ \cod{DECODE} $\to$ \cod{BRANCH_STATE} & 3 \\
+JAL & \cod{FETCH} $\to$ \cod{DECODE} $\to$ \cod{JAL_WB} & 3 \\
+JALR & \cod{FETCH} $\to$ \cod{DECODE} $\to$ \cod{JALR_EXEC} $\to$ \cod{JALR_WB} & 4 \\
+LUI & \cod{FETCH} $\to$ \cod{DECODE} $\to$ \cod{LUI_EXEC} $\to$ \cod{LUI_WB} & 4 \\
+AUIPC & \cod{FETCH} $\to$ \cod{DECODE} $\to$ \cod{AUIPC_EXEC} $\to$ \cod{AUIPC_WB} & 4 \\
+\bottomrule
+\end{tabularx}
+\caption{Percursos da máquina de estados da revisão integrada.}
+\label{tab:ciclos}
+\end{table}
+
+Nas operações do tipo R e I, o terceiro ciclo executa a ULA e o quarto grava \cod{alu_out} em \cod{rd}. Em \cod{LW}, há um ciclo adicional para a leitura da memória antes da escrita. Para branches, o destino é calculado durante \cod{DECODE} e a condição é avaliada no terceiro ciclo. O salto \cod{JAL} atualiza o PC e grava \(PC+4\) no terceiro ciclo; \cod{JALR} precisa antes calcular \(rs1+imm\).
+
+\subsection{Dificuldades e limites identificados}
+
+Na parte Imm, foi necessário distinguir ADDI das outras operações com imediato sem interpretar parte do imediato como \cod{funct7}. Como a memória original inicia zerada e o testbench original apenas espera o tempo passar, também foi necessário criar uma arquitetura de memória separada para carregar instruções e conferir automaticamente os dados armazenados. Durante a preparação dos testes, a expectativa de \(10\ \mathrm{AND}\ (-2048)\) foi inicialmente calculada como 8; a simulação apontou a divergência, e a expectativa correta foi ajustada para 0 antes da execução final. As baterias ainda verificam regressões em ADDI e nas operações lógicas do tipo R.
+
+No grupo Shift, a distinção entre deslocamento lógico e aritmético e o uso de apenas cinco bits da quantidade são pontos técnicos visíveis no código, não relatos de dificuldades pessoais. No grupo Branch, a distinção entre comparações com e sem sinal e a preservação do endereço sequencial quando a condição é falsa exigem atenção na leitura da lógica; o histórico disponível não documenta problemas ocorridos durante o desenvolvimento. A memória original aceita \cod{0x2000}, mas não carrega programas por conta própria. Os testes Imm individuais usam endereços de resultado iniciados em \cod{0x0200}, enquanto os testes Branch e Shift aqui executados usam \cod{0x2000}, conforme a organização do enunciado.
+
+\section{Testes realizados}\label{sec:testes}
+
+\subsection{Metodologia de validação}
+
+RARS 1.6 montou os programas Imm e Shift em palavras hexadecimais; o hexadecimal Branch veio do repositório. Em cada bateria, uma arquitetura de teste de \cod{Memoria} carregou o programa no endereço zero. O processador completo o executou no GHDL 6.0.0. Após a escrita em um registrador, uma instrução \cod{SW} copiou o valor para a memória de teste. Ela conferiu endereço e dado com \cod{assert}; resultado incorreto ou prazo excedido causa falha. Assim, os testes cobrem execução, write-back e leitura posterior do banco. O fluxo do GHDL foi análise, elaboração e simulação \cite{ghdl}; a montagem seguiu a interface do RARS \cite{rars}.
+
+\subsection{Testes do grupo Imm}
+
+No desenvolvimento individual de Luidgi, a primeira bateria usou 51 palavras de programa e aprovou 24 verificações em 2015~ns; a segunda usou 61 palavras e aprovou 26 verificações em 2415~ns. Foram 50 verificações individuais aprovadas, sem reprovações na execução final. A primeira bateria cobriu imediatos 0, 12, \(-1\), \(-2048\) e 2047 nas operações lógicas, além de ADDI positivo, negativo e com 1024, escrita em \cod{x0} e regressões AND/OR/XOR do tipo R. A segunda incluiu \cod{rs1} negativo, padrões de 32 bits, dependências entre instruções, destino igual à origem, usos de \cod{x0} e alternância com instruções do tipo R.
+
+\begin{table}[htbp]
+\centering\small\singlespacing
+\begin{tabularx}{\textwidth}{@{}p{4.7cm}p{3.3cm}X@{}}
+\toprule Caso representativo & Esperado & Obtido no GHDL individual \\
+\midrule
+ORI: 10 e 12 & \cod{0x0000000E} & \cod{0x0000000E} \\
+ANDI: 10 e 12 & \cod{0x00000008} & \cod{0x00000008} \\
+XORI: 10 e \(-1\) & \cod{0xFFFFFFF5} & \cod{0xFFFFFFF5} \\
+ADDI: 10 e 1024 & \cod{0x0000040A} & \cod{0x0000040A} \\
+XORI: \cod{0xA5A5A5A5} e \(-1\) & \cod{0x5A5A5A5A} & \cod{0x5A5A5A5A} \\
+ORI $\to$ ANDI $\to$ XORI & \cod{0x0000005F} & \cod{0x0000005F} \\
+\bottomrule
+\end{tabularx}
+\caption{Amostra das duas baterias individuais de Imm. Os arquivos completos estão em \cod{tests/}.}
+\label{tab:imm}
+\end{table}
+
+\subsection{Testes do grupo Shift}
+
+O repositório não contém um programa de teste específico de Shift assinado por Pedro. Para verificar o código disponível, preparamos durante esta revisão o programa \cod{relatorio_final/evidencias/teste_shift.asm}, montado pelo RARS em 37 palavras e executado na revisão integrada. Ele cobre SLL, SRL e SRA por 0, 1, 31 e 32 posições. Os 14 casos passaram no GHDL, sem reprovações, em 1455~ns. A quantidade 32 produz deslocamento zero porque só \cod{rs2(4 downto 0)} é usada. Para \cod{0x80000000} deslocado uma posição à direita, SRL resultou em \cod{0x40000000} e SRA em \cod{0xC0000000}; para \(-8\), SRL e SRA deram, respectivamente, \cod{0x7FFFFFFC} e \cod{0xFFFFFFFC}. Essa é uma verificação preparada para o relatório, não um teste previamente documentado pelo integrante.
+
+\subsection{Testes do grupo Branch}
+
+O commit de Isabela fornece um programa assembly, sua imagem hexadecimal e uma arquitetura de memória para os testes de branch. O programa tem 45 palavras e registra 1 para um desvio tomado e 0 para um desvio não tomado. Os oito casos passaram na revisão integrada em 1175~ns: BLT, BGE, BLTU e BGEU foram exercitados uma vez com condição verdadeira e uma vez com condição falsa. O programa inclui valores positivos e \(-1\), distinguindo comparações com e sem sinal, e grava os resultados a partir de \cod{0x2000}. Não há nesse programa um caso de operandos iguais, nem um teste separado de cada limite de deslocamento de branch; esses cenários não são declarados como validados.
+
+\subsection{Validação da versão integrada}
+
+A revisão \cod{31be360} da \cod{main} contém os dois commits de Imm integrados por merge e o commit de Branch. Shift permanece na base inicial de Pedro. Sem alterar os módulos VHDL, repetimos na versão integrada, em uma cópia temporária, a bateria Imm de 24 casos (24/24, 2015~ns), a bateria complementar Imm de 26 casos (26/26, 2415~ns), a bateria Branch de oito casos (8/8, 1175~ns) e a bateria Shift preparada nesta revisão (14/14, 1455~ns). Assim, houve 72 verificações aprovadas nas quatro execuções da versão integrada. As contagens da versão individual e da integrada não representam casos distintos adicionais: Imm foi executado novamente sobre outra revisão do processador.
+
+Esses resultados são de \textbf{GHDL}. Não encontramos nos arquivos ou no histórico consultados evidência de execução no ModelSim ou no EDA Playground. Há um pacote local preparado para o EDA Playground em \cod{eda_playground/}, mas sua preparação e o teste desse pacote no GHDL não equivalem à simulação no navegador. Também não há uma bateria automática para todas as instruções básicas, embora seus caminhos estejam presentes no código. A exigência do professor relativa ao simulador ainda precisa ser atendida e documentada.
+
+\begin{table}[htbp]
+\centering\small\singlespacing
+\begin{tabularx}{\textwidth}{@{}Xrrl@{}}
+\toprule Bateria na revisão integrada & Aprovadas & Reprovadas & Término \\
+\midrule
+Imm inicial, 51 instruções & 24 & 0 & 2015 ns \\
+Imm complementar, 61 instruções & 26 & 0 & 2415 ns \\
+Shift, 37 instruções & 14 & 0 & 1455 ns \\
+Branch, 45 instruções & 8 & 0 & 1175 ns \\
+\midrule
+Total de verificações executadas & 72 & 0 & quatro simulações \\
+\bottomrule
+\end{tabularx}
+\caption{Resultados efetivamente obtidos no GHDL com os módulos da \cod{main} \cod{31be360}.}
+\label{tab:integrada}
+\end{table}
+
+\subsection{Formas de onda e evidências}
+
+As Figuras~\ref{fig:immonda}, \ref{fig:shiftionda} e \ref{fig:branchonda} foram geradas por leitura dos VCDs reais das simulações integradas, com o script \cod{relatorio_final/evidencias/gerar_figuras.py}. O sombreado indica o ciclo de execução. O VCD do GHDL não exportou o tipo enumerado do estado de \cod{Controle}; os estados são identificados pelos sinais ativos e pela instrução corrente.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.93\textwidth]{figuras/onda_imm.pdf}
+\caption{ORI, ANDI e XORI com \cod{rs1 = -10} na revisão integrada \cod{31be360}, GHDL. No ciclo seguinte a cada execução, \cod{RegWrite} é ativado. Os valores A, B e Z foram lidos do VCD.}
+\label{fig:immonda}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.93\textwidth]{figuras/onda_shift.pdf}
+\caption{SRL e SRA do valor \cod{0x80000000} por uma posição na revisão integrada \cod{31be360}, GHDL. O resultado lógico é \cod{0x40000000}; o aritmético conserva o sinal e resulta em \cod{0xC0000000}.}
+\label{fig:shiftionda}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.93\textwidth]{figuras/onda_branch.pdf}
+\caption{BLT tomado e não tomado na revisão integrada \cod{31be360}, GHDL. Com \cod{cond_ula = 1}, o PC passa ao destino; com condição falsa, mantém o endereço sequencial.}
+\label{fig:branchonda}
+\end{figure}
+
+\clearpage
+\section{Conclusão}
+
+A revisão analisada interliga PC, memória, banco de registradores, gerador de imediatos, ULA e controle em uma máquina multiciclo. Os caminhos das 15 instruções básicas solicitadas e das instruções adicionais Imm, Shift e Branch estão presentes no código. A implementação Imm reaproveitou estados, gerador e operações da ULA; o código Shift usa os cinco bits inferiores da quantidade de deslocamento; e o código Branch usa comparações com e sem sinal para habilitar a atualização condicional do PC. O projeto permitiu aplicar a divisão entre parte operativa e controle, a leitura de formatos de instrução e a verificação de resultados ao longo de vários ciclos.
+
+As quatro simulações da versão integrada no GHDL aprovaram 72 verificações automáticas, distribuídas entre os três conjuntos adicionais. Isso não substitui a cobertura de todas as instruções básicas nem a simulação no ModelSim ou EDA Playground exigida pelo enunciado. Também permanecem sem teste específico os casos de igualdade nos branches. Essas limitações devem acompanhar a entrega e orientar uma eventual validação complementar do grupo, sem alterar retroativamente os resultados aqui apresentados.
+
+\begingroup
+\small\singlespacing
+\begin{thebibliography}{9}
+\setlength{\itemsep}{0pt}
+\bibitem{enunciado} \emph{Projeto RISC-V Multiciclo}. Enunciado da disciplina Organização e Arquitetura de Computadores, arquivo \cod{Projeto RV Multiciciclo.pdf} fornecido aos estudantes, 2026.
+\bibitem{repositorio} Grupo 14. \emph{RISCV-multiciclo}. Repositório do projeto; revisão integrada \cod{31be360}, consultada em 30 nov. 2026. Disponível em: \url{https://github.com/PedroLucas1654/RISCV-multiciclo}.
+\bibitem{riscv} RISC-V International. \emph{The RISC-V Instruction Set Manual, Volume I: Unprivileged Architecture}, seção RV32I. Disponível em: \url{https://docs.riscv.org/reference/isa/unpriv/rv32.html}. Acesso em: 30 nov. 2026.
+\bibitem{rars} TheThirdOne. \emph{RARS --- RISC-V Assembler and Runtime Simulator}. Disponível em: \url{https://github.com/TheThirdOne/rars}. Acesso em: 30 nov. 2026.
+\bibitem{ghdl} GHDL. \emph{Simulation --- Quick Start Guide}. Disponível em: \url{https://ghdl.github.io/ghdl/quick_start/simulation/index.html}. Acesso em: 30 nov. 2026.
+\bibitem{logo} Universidade de Brasília. \emph{Marca UnB: arquivos digitais oficiais}. Disponível em: \url{https://marca.unb.br/marca.php}. Acesso em: 30 nov. 2026.
+\end{thebibliography}
+\endgroup
+
+\end{document}
