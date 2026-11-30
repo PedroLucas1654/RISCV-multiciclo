@@ -27,7 +27,7 @@ begin
             when "00" =>
                 opcode <= "0000"; -- ADD
 
-            -- Comparacoes: BEQ e BNE
+            -- Comparacoes de branch: BEQ, BNE, BLT, BGE, BLTU e BGEU
             when "01" =>
                 case funct3 is
 
@@ -36,6 +36,18 @@ begin
 
                     when "001" =>
                         opcode <= "1101"; -- SNE (BNE)
+
+                    when "100" =>
+                        opcode <= "1000"; -- SLT (BLT)
+
+                    when "101" =>
+                        opcode <= "1010"; -- SGE (BGE)
+
+                    when "110" =>
+                        opcode <= "1001"; -- SLTU (BLTU)
+
+                    when "111" =>
+                        opcode <= "1011"; -- SGEU (BGEU)
 
                     when others =>
                         opcode <= "0000";
